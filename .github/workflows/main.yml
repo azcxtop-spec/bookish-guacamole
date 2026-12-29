@@ -20,16 +20,17 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.12
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12'
 
       - name: Build Mod
-        run: |
-          chmod +x gradlew
-          ./gradlew build
+        run: gradle build
 
       - name: Upload JAR
         uses: actions/upload-artifact@v4
         with:
-          name: Minecraft-Mod-JAR
+          name: Nebula-Client-Fabric-1.21.4
           path: build/libs/*.jar
+          if-no-files-found: error
