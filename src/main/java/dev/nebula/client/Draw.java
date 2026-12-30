@@ -16,27 +16,72 @@ public final class Draw {
     public record Theme(String name, int accent, int bg, int card, int cardOff, int field, int dim, Effect effect) {}
 
     public static final Theme[] THEMES = {
-            new Theme("Nebula", 0xFFC062E6, 0xD0141418, 0x90303038, 0x60282830, 0xFF2A2A2F, 0xFF8B8B93, Effect.STARS),
-            new Theme("Sakura", 0xFFFF8FBC, 0xE02A1822, 0x90583246, 0x60482A3A, 0xFF402634, 0xFFBF98AA, Effect.PETALS),
-            new Theme("Ocean", 0xFF4FC3F7, 0xE00C1B2A, 0x90204058, 0x601A3448, 0xFF172E42, 0xFF86A6BC, Effect.BUBBLES),
-            new Theme("Matcha", 0xFF9CCC65, 0xE0171F14, 0x90344230, 0x602C3828, 0xFF283424, 0xFF98A890, Effect.LEAVES),
-            new Theme("Sunset", 0xFFFF8A50, 0xE0231418, 0x90503030, 0x60422828, 0xFF3A2224, 0xFFB99890, Effect.EMBERS),
-            new Theme("Snow", 0xFFA9D8FF, 0xE01A2130, 0x903A465C, 0x60323C50, 0xFF2C3548, 0xFF9AA6BA, Effect.SNOW)};
-    public static int theme;
+            new Theme("Nebula", 0xFFA970FF, 0xE8121118, 0x90322C48, 0x60262236, 0xFF292536, 0xFF918CA6, Effect.STARS),
+            new Theme("Midnight", 0xFF5B8CFF, 0xE80D1018, 0x9026304A, 0x601C2438, 0xFF20283C, 0xFF8791AA, Effect.STARS),
+            new Theme("Ocean", 0xFF22C7D6, 0xE80B1418, 0x901F3A42, 0x60182C34, 0xFF1C323A, 0xFF83A0A8, Effect.BUBBLES),
+            new Theme("Emerald", 0xFF34D399, 0xE80C1411, 0x901F3A30, 0x60182C25, 0xFF1C332B, 0xFF85A297, Effect.LEAVES),
+            new Theme("Sunset", 0xFFFF8A4C, 0xE816100E, 0x90443028, 0x60332520, 0xFF3A2A24, 0xFFAD9990, Effect.EMBERS),
+            new Theme("Crimson", 0xFFF2495C, 0xE8150E10, 0x9044262C, 0x60331D22, 0xFF3A2228, 0xFFAB9095, Effect.EMBERS)};
+    public static int theme, previousTheme;
+    /** Zaokrąglenie rogów: każdy motyw ma inny kształt. */
+    private static final int[] RADIUS = {10, 6, 14, 12, 8, 3};
+    private static final long SWITCH_MS = 600;
+    private static long switchedAt;
+    /** Kolory, z których startuje przejście. */
+    private static int fromAccent, fromBg, fromCard, fromCardOff, fromField, fromDim, fromRadius;
 
-    static { setTheme(0); }
+    static { apply(1); }
 
     public static void setTheme(int index) {
+        if (index == theme) return;
+        fromAccent = accent();
+        fromBg = BG;
+        fromCard = CARD;
+        fromCardOff = CARD_OFF;
+        fromField = FIELD;
+        fromDim = DIM;
+        fromRadius = radius();
+        previousTheme = theme;
         theme = index;
-        Theme t = THEMES[index];
-        BG = t.bg();
-        CARD = t.card();
-        CARD_OFF = t.cardOff();
-        FIELD = t.field();
-        DIM = t.dim();
+        switchedAt = System.currentTimeMillis();
+        update();
     }
 
-    public static int accent() { return THEMES[theme].accent(); }
+    /** Postęp zmiany motywu od 0 do 1, z wyhamowaniem na końcu. */
+    public static float progress() {
+        float t = Math.min(1, (System.currentTimeMillis() - switchedAt) / (float) SWITCH_MS);
+        return 1 - (1 - t) * (1 - t) * (1 - t);
+    }
+
+    /** Wywoływane co klatkę, żeby kolory płynnie przechodziły. */
+    public static void update() { apply(progress()); }
+
+    private static void apply(float p) {
+        Theme t = THEMES[theme];
+        BG = blend(fromBg, t.bg(), p);
+        CARD = blend(fromCard, t.card(), p);
+        CARD_OFF = blend(fromCardOff, t.cardOff(), p);
+        FIELD = blend(fromField, t.field(), p);
+        DIM = blend(fromDim, t.dim(), p);
+    }
+
+    private static int blend(int a, int b, float t) {
+        int out = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            int x = a >>> shift & 255, y = b >>> shift & 255;
+            out |= Math.round(x + (y - x) * t) << shift;
+        }
+        return out;
+    }
+
+    public static int accent() {
+        float p = progress();
+        return p >= 1 ? THEMES[theme].accent() : blend(fromAccent, THEMES[theme].accent(), p);
+    }
+
+    public static int radius() {
+        return Math.round(fromRadius + (RADIUS[theme] - fromRadius) * progress());
+    }
 
     /** Animowane tło; pozycje wynikają z czasu, więc nic nie trzeba przechowywać. */
     public static void effect(DrawContext c, Theme t, int x, int y, int w, int h, int count) {

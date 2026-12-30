@@ -7,11 +7,53 @@ import net.fabricmc.loader.api.FabricLoader;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Stream;
 
 public final class Config {
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("nebulaclient.json");
 
-    public static void save() {
+    /** Zapisane profile, każdy w osobnym pliku. */
+    static final Path DIR = FabricLoader.getInstance().getConfigDir().resolve("nebulaclient-configs");
+
+    public static void save() { write(FILE); }
+
+    static void load() { read(FILE); }
+
+    static List<String> list() {
+        if (!Files.isDirectory(DIR)) return List.of();
+        try (Stream<Path> files = Files.list(DIR)) {
+            return files.map(p -> p.getFileName().toString()).filter(n -> n.endsWith(".json"))
+                    .map(n -> n.substring(0, n.length() - 5)).sorted().toList();
+        } catch (Exception e) {
+            NebulaClient.LOG.warn("Nie odczytano listy configów", e);
+            return List.of();
+        }
+    }
+
+    static void saveProfile(String name) {
+        try {
+            Files.createDirectories(DIR);
+            write(DIR.resolve(name + ".json"));
+        } catch (Exception e) {
+            NebulaClient.LOG.warn("Nie zapisano configu", e);
+        }
+    }
+
+    static void loadProfile(String name) {
+        read(DIR.resolve(name + ".json"));
+        save();
+    }
+
+    static void delete(String name) {
+        try {
+            Files.deleteIfExists(DIR.resolve(name + ".json"));
+        } catch (Exception e) {
+            NebulaClient.LOG.warn("Nie usunięto configu", e);
+        }
+    }
+
+    private static void write(Path file) {
         JsonObject root = new JsonObject();
         for (Module m : Modules.ALL) {
             JsonObject o = new JsonObject();
@@ -31,16 +73,16 @@ public final class Config {
         Tracers.FRIENDS.forEach(friends::add);
         root.add("friends", friends);
         try {
-            Files.writeString(FILE, new Gson().toJson(root));
+            Files.writeString(file, new Gson().toJson(root));
         } catch (Exception e) {
             NebulaClient.LOG.warn("Nie zapisano configu", e);
         }
     }
 
-    static void load() {
-        if (!Files.exists(FILE)) return;
+    private static void read(Path file) {
+        if (!Files.exists(file)) return;
         try {
-            JsonObject root = new Gson().fromJson(Files.readString(FILE), JsonObject.class);
+            JsonObject root = new Gson().fromJson(Files.readString(file), JsonObject.class);
             if (root.has("theme")) {
                 Draw.setTheme(Math.floorMod(root.get("theme").getAsInt(), Draw.THEMES.length));
             }
@@ -54,6 +96,7 @@ public final class Config {
                 }
             }
             if (root.has("friends")) {
+                Tracers.FRIENDS.clear();
                 root.getAsJsonArray("friends").forEach(f -> Tracers.FRIENDS.add(f.getAsString()));
             }
             for (Hud.Box b : Hud.BOXES) {

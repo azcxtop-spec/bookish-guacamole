@@ -7,6 +7,8 @@ public class Setting {
     public float value;
     public String[] modes;
     public String unit = "";
+    /** Miejsca po przecinku przy sliderze. */
+    int decimals;
 
     private Setting(String name, float min, float max, float def) {
         this.name = name;
@@ -32,6 +34,11 @@ public class Setting {
 
     Setting unit(String u) {
         unit = u;
+        return this;
+    }
+
+    Setting decimals(int n) {
+        decimals = n;
         return this;
     }
 

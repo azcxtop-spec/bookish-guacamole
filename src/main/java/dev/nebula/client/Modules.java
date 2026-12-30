@@ -8,6 +8,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.vehicle.AbstractBoatEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.Hand;
 import net.minecraft.text.Text;
@@ -34,7 +35,7 @@ public final class Modules {
     public static final Setting BF_SPEED = Setting.slider("Prędkość", 5, 40, 15).unit(" b/s");
     public static final Setting BF_VERTICAL = Setting.slider("Góra/dół", 2, 20, 6).unit(" b/s");
     public static final Setting BF_GLIDE = Setting.slider("Opadanie", 0, 10, 0).unit(" b/s");
-    public static final Module BOAT_FLY = new Module("BoatFly", "Latanie łódką: skok w górę, sprint w dół", MOVEMENT, false)
+    public static final Module BOAT_FLY = new Module("BoatFly", "Spacja w górę, shift w dół. Wyłącz, by wysiąść", MOVEMENT, false)
             .with(BF_SPEED, BF_VERTICAL, BF_GLIDE);
 
     public static final Module RESPAWN = new Module("AutoRespawn", "Odradza od razu po śmierci", PLAYER, false);
@@ -51,9 +52,31 @@ public final class Modules {
 
     public static final Setting TB_COOLDOWN = Setting.slider("Cooldown", 50, 100, 95).unit("%");
     public static final Setting TB_PLAYERS = Setting.check("Tylko gracze", true);
+    public static final Setting TB_ONLY_WEAPON = Setting.check("Tylko z bronią", false);
     public static final Module TRIGGER = new Module("Trigger Bot", "Atakuje cel pod celownikiem", COMBAT, false)
-            .with(TB_COOLDOWN, TB_PLAYERS);
+            .with(TB_COOLDOWN, TB_PLAYERS, TB_ONLY_WEAPON);
     public static final Module TOTEM = new Module("AutoTotem", "Wkłada totem do drugiej ręki", COMBAT, false);
+    public static final Setting AURA_RANGE = Setting.slider("Zasięg", 2, 6, 3).decimals(1);
+    public static final Setting AURA_FOV = Setting.slider("FOV", 30, 360, 180).unit("°");
+    public static final Setting AURA_SORT = Setting.mode("Cel", "Najbliższy", "Najmniej HP", "Celownik");
+    public static final Setting AURA_WEAPON = Setting.mode("Auto broń", "Nie", "Miecz", "Topór");
+    public static final Setting AURA_ONLY_WEAPON = Setting.check("Tylko z bronią", true);
+    public static final Setting AURA_CRIT = Setting.check("Krytyki", true);
+    public static final Setting AURA_SHIELD = Setting.check("Przebijaj tarczę", true);
+    public static final Setting AURA_PAUSE = Setting.check("Pauza przy jedzeniu", true);
+    public static final Setting AURA_LOCK = Setting.check("Trzymaj cel", true);
+    public static final Setting AURA_ROTATE = Setting.check("Obracaj kamerę", true);
+    public static final Setting AURA_PLAYERS = Setting.check("Gracze", true);
+    public static final Setting AURA_MONSTERS = Setting.check("Potwory", false);
+    public static final Setting AURA_ANIMALS = Setting.check("Zwierzęta", false);
+    public static final Module AURA = new Module("Aura", "Sama atakuje widoczne cele w zasięgu", COMBAT, false)
+            .with(AURA_RANGE, AURA_FOV, AURA_SORT, AURA_WEAPON, AURA_ONLY_WEAPON, AURA_CRIT, AURA_SHIELD,
+                    AURA_PAUSE, AURA_LOCK, AURA_ROTATE, AURA_PLAYERS, AURA_MONSTERS, AURA_ANIMALS);
+
+    public static final Setting FX_SHADER = Setting.check("Shader tła", true);
+    public static final Module GUI_FX = new Module("GUI Effects", "Zorza w tle menu", RENDER, true)
+            .with(FX_SHADER);
+
     public static final Setting ESP_STYLE = Setting.mode("Ramka", "Rogi", "Pełna");
     public static final Setting ESP_FILL = Setting.check("Wypełnienie", false);
     public static final Setting ESP_HEALTH = Setting.check("Pasek życia", true);
@@ -71,14 +94,22 @@ public final class Modules {
             .with(TR_HEIGHT, TR_COLOR, TR_FRIENDS);
 
     public static final List<Module> ALL = List.of(
-            TRIGGER, TOTEM, ESP, TRACERS,
-            SPRINT, SNEAK, BOAT_FLY, RESPAWN, DURABILITY, FULLBRIGHT, NO_HURT_CAM, CLEAR_WEATHER, TIME,
+            AURA, TRIGGER, TOTEM, ESP, TRACERS,
+            SPRINT, SNEAK, BOAT_FLY, RESPAWN, DURABILITY, FULLBRIGHT, NO_HURT_CAM, CLEAR_WEATHER, TIME, GUI_FX,
             WATERMARK, LIST, EFFECTS, COOLDOWNS, COORDS, BINDS, TARGET, KEYSTROKES, ARMOR);
 
     private static boolean sneakHeld;
     private static Double oldGamma;
     private static int alertDelay;
     private static AbstractBoatEntity flyingBoat;
+
+    /** Czy gracz właśnie steruje łódką z włączonym BoatFly. */
+    public static boolean flyingInBoat() {
+        MinecraftClient mc = MinecraftClient.getInstance();
+        return BOAT_FLY.enabled && mc.player != null
+                && mc.player.getVehicle() instanceof AbstractBoatEntity b
+                && b.getControllingPassenger() == mc.player;
+    }
 
     private static void boatFly(MinecraftClient mc) {
         AbstractBoatEntity boat = BOAT_FLY.enabled && mc.player.getVehicle() instanceof AbstractBoatEntity b
@@ -94,7 +125,7 @@ public final class Modules {
             if (mc.options.forwardKey.isPressed()) forward += 1;
             if (mc.options.backKey.isPressed()) forward -= 1;
             if (mc.options.jumpKey.isPressed()) up += 1;
-            if (mc.options.sprintKey.isPressed()) up -= 1;
+            if (mc.options.sneakKey.isPressed()) up -= 1;
         }
         double yaw = Math.toRadians(boat.getYaw());
         double speed = forward * BF_SPEED.value / 20; // bloki na tick
@@ -127,15 +158,17 @@ public final class Modules {
             mc.player.setSprinting(true);
         }
 
-        if (SNEAK.enabled && mc.currentScreen == null) {
+        boolean flying = flyingInBoat();
+        if (SNEAK.enabled && mc.currentScreen == null && !flying) {
             mc.options.sneakKey.setPressed(true);
             sneakHeld = true;
-        } else if (!SNEAK.enabled && sneakHeld) {
+        } else if ((!SNEAK.enabled || flying) && sneakHeld) {
             mc.options.sneakKey.setPressed(false);
             sneakHeld = false;
         }
 
         boatFly(mc);
+        Aura.tick(mc);
         Tracers.tick(mc);
 
         if (RESPAWN.enabled && mc.currentScreen instanceof DeathScreen) {
@@ -153,6 +186,8 @@ public final class Modules {
         if (TRIGGER.enabled && mc.currentScreen == null && !mc.player.isUsingItem()
                 && mc.targetedEntity instanceof LivingEntity target && target.isAlive()
                 && (!TB_PLAYERS.on() || target instanceof PlayerEntity)
+                && (!TB_ONLY_WEAPON.on() || mc.player.getMainHandStack().isIn(ItemTags.SWORDS)
+                        || mc.player.getMainHandStack().isIn(ItemTags.AXES))
                 && mc.player.getAttackCooldownProgress(0.5f) * 100 >= TB_COOLDOWN.value) {
             mc.interactionManager.attackEntity(mc.player, target);
             mc.player.swingHand(Hand.MAIN_HAND);

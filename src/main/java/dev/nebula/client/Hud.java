@@ -71,6 +71,7 @@ public final class Hud {
         MinecraftClient mc = MinecraftClient.getInstance();
         if (mc.player == null || mc.options.hudHidden || mc.getDebugHud().shouldShowDebugHud()
                 || mc.currentScreen instanceof HudEditorScreen) return;
+        Draw.update();
         clicks(mc);
         Esp.render(c, mc, counter.getTickDelta(false));
         Tracers.render(c, mc, counter.getTickDelta(false));
@@ -103,7 +104,7 @@ public final class Hud {
         b.w = 30 + 9 + 12 + Draw.width(fps) + 9 + 12 + Draw.width(clock) + 8;
         b.h = 22;
         Draw.round(c, b.x, b.y, b.w, b.h, 7, Draw.BG);
-        Draw.icon(c, "star", b.x + 8, b.y + 5, 12, Draw.TEXT);
+        Draw.icon(c, "n", b.x + 8, b.y + 5, 12, Draw.TEXT);
         int x = b.x + 26;
         x = segment(c, "fps", fps, x, b.y);
         segment(c, "clock", clock, x, b.y);

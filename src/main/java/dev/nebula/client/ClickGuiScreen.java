@@ -21,9 +21,14 @@ public class ClickGuiScreen extends Screen {
     }
 
     private final List<Hit> hits = new ArrayList<>();
-    private Module.Category category = Module.Category.HUD;
+    private Module.Category category = Module.Category.COMBAT;
     private String search = "";
-    private boolean themes;
+    private enum Page { MODULES, FRIENDS, THEMES, CONFIGS }
+    private List<String> configs = List.of();
+    private String configName = "";
+    private int rippleX, rippleY;
+    private Page page = Page.MODULES;
+    private int filter;
     private boolean swallowChar;
     private Module binding;
     private Hit dragging;
@@ -35,8 +40,7 @@ public class ClickGuiScreen extends Screen {
     private long lastFrame = System.nanoTime();
     private float dt;
     private Setting openList;
-    private String tooltip;
-    private int tooltipX, tooltipY, mouseX, mouseY;
+    private int mouseX, mouseY;
 
     /** Płynnie dochodzi do celu, niezależnie od FPS. */
     private float anim(Object owner, String what, float target, float start, float speed) {
@@ -72,114 +76,305 @@ public class ClickGuiScreen extends Screen {
 
     public ClickGuiScreen() { super(Text.literal("Nebula Client")); }
 
+    private static final int SIDE = 122, GAP = 8, ROW = 34;
+    private static final String[] FILTERS = {"All", "Enabled", "Disabled"};
+
     @Override
     public void render(DrawContext c, int mouseX, int mouseY, float delta) {
         hits.clear();
+        Draw.update();
         this.mouseX = mouseX;
         this.mouseY = mouseY;
         long now = System.nanoTime();
         dt = Math.min(0.05f, (now - lastFrame) / 1e9f);
         lastFrame = now;
-        tooltip = null;
         float open = anim(this, "open", 1, 0, 12);
         c.fill(0, 0, width, height, fade(0x50000000, open));
         int w = Math.min(520, width - 12), h = Math.min(328, height - 12);
         int x = (width - w) / 2, y = (height - h) / 2 + Math.round((1 - open) * 18);
-        Draw.round(c, x, y, w, h, 9, Draw.BG);
-        Draw.effect(c, Draw.THEMES[Draw.theme], x + 4, y + 4, w - 8, h - 8, 28);
+        int mx0 = x + SIDE + GAP, mw = w - SIDE - GAP;
+        if (Modules.GUI_FX.enabled && Modules.FX_SHADER.on()) Shaders.aurora(c, width, height, open);
+        // przy zmianie motywu panele na chwilę się rozsuwają
+        int kick = Math.round((float) Math.sin(Draw.progress() * Math.PI) * 5);
+        Draw.round(c, x - kick, y, SIDE, h, Draw.radius(), Draw.BG);
+        Draw.round(c, mx0 + kick, y, mw, h, Draw.radius(), Draw.BG);
+        Draw.effect(c, Draw.THEMES[Draw.theme], mx0 + 4, y + 4, mw - 8, h - 8, 36);
+        ripple(c, mx0, y, mw, h);
+        sidebarPanel(c, x, y, h);
 
-        // pasek boczny
-        int side = 112;
-        c.fill(x + side, y + 8, x + side + 1, y + h - 8, Draw.LINE);
-        Draw.star(c, x + side / 2 - 16, y + 10, 32, Draw.accent());
-        centered(c, "Nebula", x + side / 2, y + 47, Draw.TEXT);
-        centered(c, "Client", x + side / 2, y + 59, Draw.accent());
-        Draw.text(c, "MODULES", x + 14, y + 76, Draw.DIM);
-        int sy = y + 87;
-        for (Module.Category cat : Module.Category.values()) {
-            sidebar(c, x + 8, sy, cat.name().toLowerCase(Locale.ROOT), nice(cat), !themes && cat == category, () -> {
-                category = cat;
-                themes = false;
-                resetList();
-                scroll = 0;
-                search = "";
-            });
-            sy += 25;
-        }
-        c.fill(x + 12, sy + 2, x + side - 12, sy + 3, Draw.LINE);
-        sidebar(c, x + 8, sy + 7, "theme", "Themes", themes, () -> {
-            themes = true;
-            resetList();
-            scroll = 0;
-            search = "";
-        });
-        sidebar(c, x + 8, sy + 32, "edit", "Edit HUD", false, () -> client.setScreen(new HudEditorScreen()));
-        if (client.player != null && y + h - 30 >= sy + 56) {
-            PlayerSkinDrawer.draw(c, client.player.getSkinTextures(), x + 12, y + h - 28, 18);
-            Draw.text(c, Draw.trim(client.player.getName().getString(), side - 44), x + 36, y + h - 23, Draw.TEXT);
-        }
-
-        // nagłówek i szukajka
-        int left = x + side + 12, right = x + w - 10;
+        int left = mx0 + 10, right = mx0 + mw - 10;
         boolean searching = !search.isEmpty();
-        String title = searching ? "Search results" : themes ? "Themes" : nice(category);
-        Draw.text(c, title, left, y + 18, Draw.TEXT);
-        Draw.round(c, right - 170, y + 10, 170, 22, 6, Draw.CARD_OFF);
-        Draw.icon(c, "search", right - 163, y + 17, 8, Draw.DIM);
-        Draw.text(c, searching ? search + "_" : "Search modules...", right - 150, y + 17,
-                searching ? Draw.TEXT : Draw.DIM);
-        c.fill(left - 4, y + 40, right + 4, y + 41, Draw.LINE);
-
-        int top = y + 47, bottom = y + h - 18;
+        String title = searching ? "Search results"
+                : page == Page.THEMES ? "Themes" : page == Page.FRIENDS ? "Friends"
+                : page == Page.CONFIGS ? "Configs" : nice(category);
+        big(c, title, left, y + 10);
+        int top = y + 42, bottom = y + h - 8;
+        c.fill(left, top - 4, right, top - 3, Draw.LINE);
         maxScroll = 0;
-        if (themes && !searching) {
-            int tileW = (right - left - 6) / 2;
-            for (int t = 0; t < Draw.THEMES.length; t++) {
-                Draw.Theme th = Draw.THEMES[t];
-                int tx = left + (t % 2) * (tileW + 6), ty = top + 2 + (t / 2) * 58, index = t;
-                if (t == Draw.theme) Draw.round(c, tx - 1, ty - 1, tileW + 2, 54, 8, th.accent());
-                Draw.round(c, tx, ty, tileW, 52, 7, th.bg() | 0xFF000000);
-                Draw.effect(c, th, tx + 3, ty + 3, tileW - 6, 46, 8);
-                Draw.text(c, th.name(), tx + 9, ty + 9, Draw.TEXT);
-                Draw.round(c, tx + 9, ty + 33, tileW - 18, 8, 4, th.field());
-                Draw.round(c, tx + 9, ty + 33, (tileW - 18) * 2 / 3, 8, 4, th.accent());
-                hit(tx, ty, tileW, 52, top, bottom, (mx, button) -> Draw.setTheme(index), null);
-            }
+
+        if (!searching && page == Page.CONFIGS) {
+            configList(c, left, top, right, bottom);
+            return;
+        }
+        if (!searching && page == Page.THEMES) {
+            themeTiles(c, left, top, right, bottom);
+            return;
+        }
+        if (!searching && page == Page.FRIENDS) {
+            friendList(c, left, top, right, bottom);
             return;
         }
 
-        // dwie kolumny kart
-        int colW = (right - left - 6) / 2;
-        float smooth = anim(this, "scroll", scroll);
-        float enter = anim(this, "enter", 1, 0, 11);
-        int base = top - Math.round(smooth) + Math.round((1 - enter) * 14);
-        int[] colY = {base, base};
-        int i = 0;
-        c.enableScissor(left, top, right, bottom);
+        List<Module> list = new ArrayList<>();
+        int total = 0, enabled = 0;
         for (Module m : Modules.ALL) {
             boolean match = searching
                     ? m.name.toLowerCase(Locale.ROOT).contains(search.toLowerCase(Locale.ROOT))
                     : m.category == category;
             if (!match) continue;
-            int col = i++ % 2;
-            colY[col] += card(c, m, left + col * (colW + 6), colY[col], colW, top, bottom) + 6;
+            total++;
+            if (m.enabled) enabled++;
+            if (filter == 0 || (filter == 1) == m.enabled) list.add(m);
         }
+        Draw.text(c, enabled + " of " + total + " enabled", left, y + 25, Draw.DIM);
+
+        // filtry w prawym górnym rogu
+        int cell = 50, fx = right - cell * FILTERS.length;
+        Draw.round(c, fx - 2, y + 11, cell * FILTERS.length + 4, 18, 6, Draw.CARD_OFF);
+        float pos = anim(this, "filter", filter);
+        Draw.round(c, fx + pos * cell, y + 13, cell, 14, 5, Draw.CARD);
+        for (int i = 0; i < FILTERS.length; i++) {
+            int index = i, cx = fx + i * cell;
+            centered(c, FILTERS[i], cx + cell / 2, y + 16, i == filter ? Draw.TEXT : Draw.DIM);
+            hits.add(new Hit(cx, y + 11, cell, 18, (mx, b) -> {
+                filter = index;
+                scroll = 0;
+            }, null));
+        }
+
+        float smooth = anim(this, "scroll", scroll);
+        int base = top - Math.round(smooth), cy = base;
+        c.enableScissor(left, top, right, bottom);
+        for (Module m : list) cy += row(c, m, left, cy, right - left, top, bottom) + 4;
+        if (list.isEmpty()) Draw.text(c, "Nothing here", left, top + 6, Draw.DIM);
         c.disableScissor();
-        maxScroll = Math.max(0, Math.max(colY[0], colY[1]) - base - (bottom - top));
+        maxScroll = Math.max(0, cy - base - (bottom - top));
         scroll = Math.min(scroll, maxScroll);
-        Draw.text(c, i + " modules", left, y + h - 13, Draw.DIM);
-        if (tooltip != null) {
-            int tw = Draw.width(tooltip) + 12;
-            int tx = Math.max(4, Math.min(width - tw - 4, tooltipX - tw / 2));
-            Draw.round(c, tx - 1, tooltipY - 1, tw + 2, 18, 5, Draw.LINE);
-            Draw.round(c, tx, tooltipY, tw, 16, 4, Draw.BG | 0xFF000000);
-            Draw.text(c, tooltip, tx + 6, tooltipY + 4, Draw.TEXT);
+    }
+
+    /** Fala w kolorze motywu rozchodząca się od klikniętego kafelka. */
+    private void ripple(DrawContext c, int x, int y, int w, int h) {
+        float p = Draw.progress();
+        if (p >= 1) return;
+        float r = p * (float) Math.hypot(w, h);
+        c.enableScissor(x, y, x + w, y + h);
+        Draw.round(c, rippleX - r, rippleY - r, r * 2, r * 2, (int) r + 1, fade(Draw.accent(), 0.35f * (1 - p)));
+        c.disableScissor();
+    }
+
+    private void sidebarPanel(DrawContext c, int x, int y, int h) {
+        int[] dots = {0xFFFF5F57, 0xFFFEBC2E, 0xFF28C840};
+        for (int i = 0; i < 3; i++) Draw.round(c, x + 10 + i * 11, y + 10, 7, 7, 4, dots[i]);
+        hits.add(new Hit(x + 8, y + 8, 11, 11, (mx, b) -> close(), null)); // czerwona kropka zamyka
+        Draw.text(c, "Nebula", x + 48, y + 10, Draw.TEXT);
+        // przycisk folderu: configi
+        int bx = x + SIDE - 25;
+        boolean active = page == Page.CONFIGS;
+        Draw.round(c, bx, y + 5, 17, 16, 5, active || over(bx, y + 5, 17, 16) ? Draw.CARD : Draw.CARD_OFF);
+        Draw.icon(c, "folder", bx + 4, y + 8, 9, active ? Draw.accent() : Draw.TEXT);
+        hits.add(new Hit(bx, y + 5, 17, 16, (mx, b) -> {
+            configs = Config.list();
+            go(Page.CONFIGS);
+        }, null));
+
+        Draw.round(c, x + 8, y + 24, SIDE - 16, 18, 6, Draw.CARD_OFF);
+        Draw.icon(c, "search", x + 14, y + 29, 8, Draw.DIM);
+        String shown = search.isEmpty() ? "Search..." : Draw.trim(search, SIDE - 46) + "_";
+        Draw.text(c, shown, x + 27, y + 29, search.isEmpty() ? Draw.DIM : Draw.TEXT);
+
+        int sy = y + 47;
+        for (Module.Category cat : Module.Category.values()) {
+            int count = 0;
+            for (Module m : Modules.ALL) {
+                if (m.category == cat) count++;
+            }
+            nav(c, x + 8, sy, cat.name().toLowerCase(Locale.ROOT), nice(cat), String.valueOf(count),
+                    page == Page.MODULES && category == cat, () -> {
+                        category = cat;
+                        go(Page.MODULES);
+                    });
+            sy += 18;
+        }
+        Draw.text(c, "OTHER", x + 14, sy + 4, Draw.DIM);
+        sy += 15;
+        nav(c, x + 8, sy, "star", "Friends", String.valueOf(Tracers.FRIENDS.size()), page == Page.FRIENDS,
+                () -> go(Page.FRIENDS));
+        nav(c, x + 8, sy + 18, "theme", "Themes", "", page == Page.THEMES, () -> go(Page.THEMES));
+        nav(c, x + 8, sy + 36, "edit", "Edit HUD", "", false, () -> client.setScreen(new HudEditorScreen()));
+
+        if (client.player != null && y + h - 30 >= sy + 56) {
+            Draw.round(c, x + 8, y + h - 30, SIDE - 16, 22, 6, Draw.CARD_OFF);
+            PlayerSkinDrawer.draw(c, client.player.getSkinTextures(), x + 12, y + h - 27, 16);
+            Draw.text(c, Draw.trim(client.player.getName().getString(), SIDE - 46), x + 33, y + h - 23, Draw.TEXT);
         }
     }
 
-    private void resetList() {
+    private void go(Page p) {
+        page = p;
         openList = null;
-        anims.keySet().removeIf(k -> k.what().equals("enter") || k.what().equals("scroll"));
+        scroll = 0;
+        search = "";
+        anims.keySet().removeIf(k -> k.what().equals("scroll"));
+    }
+
+    private void nav(DrawContext c, int x, int y, String icon, String label, String count,
+                     boolean active, Runnable run) {
+        int w = SIDE - 16;
+        float a = anim(label, "active", active ? 1 : 0);
+        float hover = anim(label, "hover", over(x, y, w, 17) ? 1 : 0);
+        float glow = Math.max(a, hover * 0.5f);
+        if (glow > 0.02f) Draw.round(c, x, y, w, 17, 5, fade(Draw.CARD, glow));
+        Draw.icon(c, icon, x + 6, y + 4, 9, mix(Draw.DIM, Draw.accent(), a));
+        Draw.text(c, label, x + 21, y + 5, mix(Draw.DIM, Draw.TEXT, a));
+        Draw.text(c, count, x + w - 6 - Draw.width(count), y + 5, Draw.DIM);
+        hits.add(new Hit(x, y, w, 17, (mx, b) -> run.run(), null));
+    }
+
+    private void big(DrawContext c, String s, int x, int y) {
+        c.getMatrices().push();
+        c.getMatrices().translate(x, y, 0);
+        c.getMatrices().scale(1.4f, 1.4f, 1);
+        Draw.text(c, s, 0, 0, Draw.TEXT);
+        c.getMatrices().pop();
+    }
+
+    /** Każdy kafelek to miniatura menu w kolorach danego motywu. */
+    private void themeTiles(DrawContext c, int left, int top, int right, int bottom) {
+        int tileW = (right - left - 8) / 2, tileH = Math.max(62, (bottom - top - 16) / 3);
+        float smooth = anim(this, "scroll", scroll);
+        int base = top + 3 - Math.round(smooth);
+        c.enableScissor(left, top, right, bottom);
+        for (int t = 0; t < Draw.THEMES.length; t++) {
+            Draw.Theme th = Draw.THEMES[t];
+            int tx = left + (t % 2) * (tileW + 8), ty = base + (t / 2) * (tileH + 6), index = t;
+            boolean selected = t == Draw.theme;
+            boolean hovered = over(tx, ty, tileW, tileH) && mouseY >= top && mouseY < bottom;
+            float lift = anim(th, "lift", hovered ? 1 : 0);
+            float sel = anim(th, "selected", selected ? 1 : 0);
+            ty -= Math.round(2 * lift);
+
+            // ramka: akcent dla wybranego, delikatna przy najechaniu
+            Draw.round(c, tx - 1, ty - 1, tileW + 2, tileH + 2, 9,
+                    mix(mix(Draw.LINE, fade(th.accent(), 0.5f), lift), th.accent(), sel));
+            Draw.round(c, tx, ty, tileW, tileH, 8, th.bg() | 0xFF000000);
+
+            // miniatura: pasek boczny i dwa moduły z przełącznikami
+            int previewH = tileH - 24, sideW = tileW / 4;
+            Draw.round(c, tx + 5, ty + 5, sideW, previewH, 5, th.cardOff() | 0xFF000000);
+            for (int i = 0; i < 3; i++) {
+                Draw.round(c, tx + 9, ty + 10 + i * 7, sideW - 8, 3, 1, i == 0 ? th.accent() : th.field());
+            }
+            int rx = tx + sideW + 9, rw = tileW - sideW - 14, rowH = (previewH - 3) / 2;
+            for (int i = 0; i < 2; i++) {
+                int ry = ty + 5 + i * (rowH + 3);
+                Draw.round(c, rx, ry, rw, rowH, 4, th.card() | 0xFF000000);
+                Draw.round(c, rx + 5, ry + rowH / 2 - 4, rw / 3, 3, 1, Draw.TEXT);
+                Draw.round(c, rx + 5, ry + rowH / 2 + 2, rw / 2, 2, 1, th.dim());
+                int sx = rx + rw - 19, sy = ry + rowH / 2 - 4;
+                Draw.round(c, sx, sy, 15, 8, 4, i == 0 ? th.accent() : th.field());
+                Draw.round(c, sx + (i == 0 ? 8 : 1), sy + 1, 6, 6, 3, i == 0 ? Draw.TEXT : th.dim());
+            }
+
+            Draw.round(c, tx + 7, ty + tileH - 13, 7, 7, 4, th.accent());
+            Draw.text(c, th.name(), tx + 19, ty + tileH - 14, Draw.TEXT);
+            if (selected) {
+                Draw.round(c, tx + tileW - 18, ty + tileH - 16, 12, 12, 6, th.accent());
+                Draw.icon(c, "check", tx + tileW - 16, ty + tileH - 14, 8, Draw.TEXT);
+            }
+            hit(tx, ty, tileW, tileH, top, bottom, (mx, b) -> {
+                rippleX = (int) (double) mx;
+                rippleY = this.mouseY;
+                Draw.setTheme(index);
+            }, null);
+        }
+        c.disableScissor();
+        maxScroll = Math.max(0, 3 * (tileH + 6) - (bottom - top));
+        scroll = Math.min(scroll, maxScroll);
+    }
+
+    private void configList(DrawContext c, int left, int top, int right, int bottom) {
+        int w = right - left;
+        // pole nazwy i przyciski
+        Draw.round(c, left, top, w - 110, 20, 6, Draw.CARD_OFF);
+        Draw.text(c, configName.isEmpty() ? "Type a name..." : configName + "_", left + 8, top + 6,
+                configName.isEmpty() ? Draw.DIM : Draw.TEXT);
+        button(c, "Save", right - 106, top, 44, top, bottom, this::saveConfig);
+        button(c, "Folder", right - 58, top, 58, top, bottom, () -> {
+            try {
+                java.nio.file.Files.createDirectories(Config.DIR);
+                net.minecraft.util.Util.getOperatingSystem().open(Config.DIR.toFile());
+            } catch (java.io.IOException e) {
+                NebulaClient.LOG.warn("Nie otwarto folderu", e);
+            }
+        });
+
+        int listTop = top + 26;
+        float smooth = anim(this, "scroll", scroll);
+        int base = listTop - Math.round(smooth), cy = base;
+        c.enableScissor(left, listTop, right, bottom);
+        for (String name : configs) {
+            Draw.round(c, left, cy, w, 24, 6, Draw.CARD_OFF);
+            Draw.icon(c, "folder", left + 8, cy + 7, 10, Draw.accent());
+            Draw.text(c, Draw.trim(name, w - 175), left + 25, cy + 8, Draw.TEXT);
+            button(c, "Load", right - 142, cy + 2, 40, listTop, bottom, () -> Config.loadProfile(name));
+            button(c, "Save", right - 98, cy + 2, 40, listTop, bottom, () -> Config.saveProfile(name));
+            button(c, "Delete", right - 54, cy + 2, 50, listTop, bottom, () -> {
+                Config.delete(name);
+                configs = Config.list();
+            });
+            cy += 28;
+        }
+        if (configs.isEmpty()) Draw.text(c, "No configs yet", left, listTop + 4, Draw.DIM);
+        c.disableScissor();
+        maxScroll = Math.max(0, cy - base - (bottom - listTop));
+        scroll = Math.min(scroll, maxScroll);
+    }
+
+    private void button(DrawContext c, String label, int x, int y, int w, int top, int bottom, Runnable run) {
+        boolean hover = over(x, y, w, 20) && mouseY >= top && mouseY < bottom;
+        Draw.round(c, x, y, w, 20, 5, hover ? fade(Draw.accent(), 0.45f) : Draw.FIELD);
+        centered(c, label, x + w / 2, y + 6, Draw.TEXT);
+        hit(x, y, w, 20, top, bottom, (mx, b) -> run.run(), null);
+    }
+
+    private void saveConfig() {
+        String name = configName.trim();
+        // bez nazwy: pierwszy wolny "config N"
+        for (int i = 1; name.isEmpty(); i++) {
+            if (!configs.contains("config " + i)) name = "config " + i;
+        }
+        Config.saveProfile(name);
+        configName = "";
+        configs = Config.list();
+    }
+
+    private void friendList(DrawContext c, int left, int top, int right, int bottom) {
+        float smooth = anim(this, "scroll", scroll);
+        int base = top - Math.round(smooth), cy = base;
+        c.enableScissor(left, top, right, bottom);
+        for (String name : List.copyOf(Tracers.FRIENDS)) {
+            Draw.round(c, left, cy, right - left, 22, 6, Draw.CARD_OFF);
+            Draw.text(c, name, left + 9, cy + 7, Draw.TEXT);
+            Draw.text(c, "Remove", right - 9 - Draw.width("Remove"), cy + 7, Draw.accent());
+            hit(right - 55, cy, 55, 22, top, bottom, (mx, b) -> Tracers.FRIENDS.remove(name), null);
+            cy += 26;
+        }
+        if (Tracers.FRIENDS.isEmpty()) {
+            Draw.text(c, "Middle click a player with Tracers on", left, top + 6, Draw.DIM);
+        }
+        c.disableScissor();
+        maxScroll = Math.max(0, cy - base - (bottom - top));
+        scroll = Math.min(scroll, maxScroll);
     }
 
     private static String nice(Module.Category cat) {
@@ -190,83 +385,49 @@ public class ClickGuiScreen extends Screen {
         Draw.text(c, s, cx - Draw.width(s) / 2, y, color);
     }
 
-    private void sidebar(DrawContext c, int x, int y, String icon, String label, boolean active, Runnable run) {
-        float a = anim(label, "active", active ? 1 : 0);
-        float hover = anim(label, "hover", over(x, y, 96, 22) ? 1 : 0);
-        Draw.round(c, x, y, 96, 22, 6, mix(Draw.CARD_OFF, Draw.CARD, Math.max(a, hover * 0.6f)));
-        Draw.round(c, x, y + 11 - 6 * a, 2, 12 * a, 1, Draw.accent());
-        int shift = Math.round(2 * Math.max(a, hover));
-        Draw.icon(c, icon, x + 8 + shift, y + 6, 10, mix(Draw.DIM, Draw.accent(), a));
-        Draw.text(c, label, x + 26 + shift, y + 7, mix(Draw.DIM, Draw.TEXT, a));
-        hits.add(new Hit(x, y, 96, 22, (mx, b) -> run.run(), null));
-    }
-
     private void hit(int x, int y, int w, int h, int top, int bottom, BiConsumer<Double, Integer> a, Setting slider) {
         // przycinamy obszar kliknięcia do widocznej części listy
         int y1 = Math.max(y, top), y2 = Math.min(y + h, bottom);
         if (y2 > y1) hits.add(new Hit(x, y1, w, y2 - y1, a, slider));
     }
 
-    private static final int HEADER = 30;
-
-    private int card(DrawContext c, Module m, int x, int y, int w, int top, int bottom) {
+    /** Wiersz modułu: nazwa, opis, bind i przełącznik; klik rozwija ustawienia. */
+    private int row(DrawContext c, Module m, int x, int y, int w, int top, int bottom) {
         float exp = anim(m, "expand", m.expanded ? 1 : 0, m.expanded ? 1 : 0, 14);
         float on = anim(m, "on", m.enabled ? 1 : 0);
-        int body = bodyHeight(m);
-        int h = HEADER + Math.round(body * exp);
+        int h = ROW + Math.round(bodyHeight(m) * exp);
         if (y + h <= top || y >= bottom) return h;
 
-        float hover = anim(m, "hover", over(x, y, w, HEADER) && mouseY >= top && mouseY < bottom ? 1 : 0);
-        Draw.round(c, x, y, w, h, 7, mix(mix(Draw.CARD_OFF, Draw.CARD, on), Draw.CARD, hover * 0.7f));
-
-        // klik w nagłówek rozwija, środkowy przycisk ustawia bind
-        hit(x, y, w, HEADER, top, bottom, (mx, b) -> {
+        float hover = anim(m, "hover", over(x, y, w, ROW) && mouseY >= top && mouseY < bottom ? 1 : 0);
+        Draw.round(c, x, y, w, h, Draw.radius() * 7 / 10, mix(Draw.CARD_OFF, Draw.CARD, Math.max(exp, hover * 0.6f)));
+        hit(x, y, w, ROW, top, bottom, (mx, b) -> {
             if (b == 2) binding = m;
             else toggleExpand(m);
         }, null);
 
-        // przełącznik
-        int tx = x + w - 30;
-        Draw.round(c, tx, y + 8, 24, 13, 6, mix(Draw.FIELD, Draw.accent(), on));
-        Draw.round(c, tx + 2 + 11 * on, y + 10, 9, 9, 4, mix(Draw.DIM, Draw.TEXT, on));
-        hit(tx, y + 6, 24, 17, top, bottom, (mx, b) -> m.enabled = !m.enabled, null);
+        int tx = x + w - 33;
+        Draw.round(c, tx, y + 10, 25, 14, 7, mix(Draw.FIELD, Draw.accent(), on));
+        Draw.round(c, tx + 2 + 11 * on, y + 12, 10, 10, 5, mix(Draw.DIM, Draw.TEXT, on));
+        hit(tx - 2, y + 8, 29, 18, top, bottom, (mx, b) -> m.enabled = !m.enabled, null);
 
-        // strzałka obracana razem z rozwijaniem
-        int ax = tx - 15;
-        chevron(c, ax, y + 10, exp, mix(Draw.DIM, Draw.TEXT, exp));
-
-        // info: opis po najechaniu
-        int ix = ax - 15;
-        boolean info = over(ix, y + 10, 10, 10) && mouseY >= top && mouseY < bottom;
-        Draw.round(c, ix, y + 10, 10, 10, 5, info ? Draw.TEXT : Draw.DIM);
-        Draw.round(c, ix + 1, y + 11, 8, 8, 4, Draw.BG | 0xFF000000);
-        Draw.text(c, "i", ix + 5 - Draw.width("i") / 2, y + 11, info ? Draw.TEXT : Draw.DIM);
-        if (info) {
-            tooltip = m.description;
-            tooltipX = ix + 5;
-            tooltipY = y + 24;
-        }
-
-        // bind: ikona klawiatury albo nazwa klawisza
         String key = binding == m ? "..." : m.key < 0 ? "" : Hud.keyName(m.key);
         int kw = key.isEmpty() ? 10 : Draw.width(key) + 8;
-        int kx = ix - 5 - kw;
+        int kx = tx - 8 - kw;
         if (key.isEmpty()) {
-            Draw.icon(c, "keyboard", kx, y + 10, 10, over(kx, y + 8, kw, 14) ? Draw.TEXT : Draw.DIM);
+            Draw.icon(c, "keyboard", kx, y + 12, 10, over(kx, y + 10, kw, 14) ? Draw.TEXT : Draw.DIM);
         } else {
-            float pulse = binding == m ? (float) (0.5 + 0.5 * Math.sin(System.currentTimeMillis() / 150.0)) : 0;
-            Draw.round(c, kx, y + 8, kw, 13, 4, mix(Draw.FIELD, Draw.accent(), pulse));
-            Draw.text(c, key, kx + 4, y + 11, Draw.TEXT);
+            Draw.round(c, kx, y + 11, kw, 13, 4, Draw.FIELD);
+            Draw.text(c, key, kx + 4, y + 14, Draw.TEXT);
         }
-        hit(kx, y + 8, kw, 14, top, bottom, (mx, b) -> binding = m, null);
+        hit(kx, y + 10, kw, 14, top, bottom, (mx, b) -> binding = m, null);
 
-        Draw.text(c, Draw.trim(m.name, kx - x - 12), x + 9, y + 11, Draw.TEXT);
+        Draw.text(c, m.name, x + 9, y + 7, Draw.TEXT);
+        Draw.text(c, Draw.trim(m.description, kx - x - 16), x + 9, y + 20, Draw.DIM);
 
-        // treść przycięta do aktualnej wysokości karty
-        int clipTop = Math.max(top, y + HEADER), clipBottom = Math.min(bottom, y + h);
+        int clipTop = Math.max(top, y + ROW), clipBottom = Math.min(bottom, y + h);
         if (clipBottom > clipTop) {
             c.enableScissor(x, clipTop, x + w, clipBottom);
-            settings(c, m, x, y + HEADER, w, clipTop, clipBottom);
+            settings(c, m, x, y + ROW, w, clipTop, clipBottom);
             c.disableScissor();
         }
         return h;
@@ -326,7 +487,7 @@ public class ClickGuiScreen extends Screen {
                 }
             } else if (s.modes != null) {
                 Draw.text(c, s.name, sx, cy + 3, Draw.TEXT);
-                int bw = Math.max(70, sw / 2), bx = x + w - 9 - bw, sel = Math.round(s.value);
+                int bw = Math.max(70, Math.min(130, sw / 2)), bx = x + w - 9 - bw, sel = Math.round(s.value);
                 float o = anim(s, "list", openList == s ? 1 : 0, 0, 16);
                 Draw.round(c, bx, cy, bw, 15, 4, Draw.FIELD);
                 Draw.text(c, s.modes[sel], bx + 6, cy + 4, Draw.TEXT);
@@ -357,7 +518,7 @@ public class ClickGuiScreen extends Screen {
                 hit(sx, cy, sw, 16, top, bottom, (mx, b) -> s.value = s.on() ? 0 : 1, null);
             } else {
                 Draw.text(c, s.name, sx, cy, Draw.TEXT);
-                String v = Math.round(s.value) + s.unit;
+                String v = String.format(Locale.ROOT, "%." + s.decimals + "f", s.value) + s.unit;
                 Draw.text(c, v, x + w - 9 - Draw.width(v), cy, Draw.accent());
                 float t = anim(s, "slider", (s.value - s.min) / (s.max - s.min),
                         (s.value - s.min) / (s.max - s.min), 22);
@@ -426,6 +587,16 @@ public class ClickGuiScreen extends Screen {
             swallowChar = true; // litera bindu nie trafia do szukajki
             return true;
         }
+        if (page == Page.CONFIGS) {
+            if (keyCode == InputUtil.GLFW_KEY_BACKSPACE && !configName.isEmpty()) {
+                configName = configName.substring(0, configName.length() - 1);
+                return true;
+            }
+            if (keyCode == InputUtil.GLFW_KEY_ENTER) {
+                saveConfig();
+                return true;
+            }
+        }
         if (keyCode == InputUtil.GLFW_KEY_BACKSPACE && !search.isEmpty()) {
             search = search.substring(0, search.length() - 1);
             openList = null;
@@ -443,6 +614,14 @@ public class ClickGuiScreen extends Screen {
 
     @Override
     public boolean charTyped(char chr, int modifiers) {
+        if (page == Page.CONFIGS) {
+            // tylko znaki bezpieczne w nazwie pliku
+            if (!swallowChar && binding == null && configName.length() < 20
+                    && (Character.isLetterOrDigit(chr) || chr == ' ' || chr == '-' || chr == '_')) {
+                configName += chr;
+            }
+            return true;
+        }
         if (!swallowChar && binding == null && search.length() < 20) {
             search += chr;
             scroll = 0;
